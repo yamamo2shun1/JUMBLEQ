@@ -4,4 +4,4 @@ Allow: /
 User-agent: *
 Allow: /
 
-Sitemap: https://jumbleq.io/sitemap-index.xml
+Sitemap: https://mixer.jumbleq.io/sitemap-index.xml
