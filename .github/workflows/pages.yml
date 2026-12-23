@@ -6,31 +6,93 @@ on:
     paths:
       - "Site/**"
       - ".github/workflows/pages.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "Site/**"
+      - ".github/workflows/pages.yml"
+  schedule:
+    - cron: "13,43 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: pages-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  configurator:
     runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.select.outputs.revision }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Select the latest tested Configurator main push
+        id: select
+        shell: bash
+        run: |
+          api=https://api.github.com/repos/yamamo2shun1/JUMBLEQ-Configurator
+          runs=$(curl -fsSL --retry 3 --max-time 30 \
+            "$api/actions/workflows/static.yml/runs?branch=main&event=push&status=success&per_page=1")
+          revision=$(jq -er '.workflow_runs[0].head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$runs")
+          echo "Configurator revision: $revision"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            published=$(curl -fsSL --retry 3 --max-time 30 \
+              "https://mixer.jumbleq.io/configurator/revision.txt")
+            if [[ "$published" == "$revision" ]]; then
+              echo "Configurator is up to date."
+              exit 0
+            fi
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
-      - name: Install, build, and upload Astro site
+  build:
+    needs: configurator
+    if: needs.configurator.outputs.revision != ''
+    runs-on: ubuntu-latest
+    env:
+      CONFIGURATOR_SHA: ${{ needs.configurator.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: Site
+
+      - uses: actions/checkout@v6
+        with:
+          repository: yamamo2shun1/JUMBLEQ-Configurator
+          ref: ${{ env.CONFIGURATOR_SHA }}
+          path: configurator-source
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Export Configurator
+        working-directory: configurator-source
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build and verify the combined Pages artifact
         uses: withastro/action@v6
         with:
           path: ./Site
+          build-cmd: |
+            pnpm run build
+            cp -R ../configurator-source/out/configurator dist/
+            echo "$CONFIGURATOR_SHA" > dist/configurator/revision.txt
+            node scripts/check-configurator.mjs
 
   deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
